@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mes jours d'école</title>
+<style>
+  body { font-family: sans-serif; max-width: 650px; margin: 2em auto; padding: 0 1em; }
+  table { border-collapse: collapse; width: 100%; margin-top: 1em; }
+  th, td { border: 1px solid #ccc; padding: 6px; text-align: center; }
+  input[type=number] { width: 4em; }
+</style>
+</head>
+<body>
+<h1>Mes jours d'école</h1>
+<label>Année <input type="number" id="annee"></label>
+<label>Académie (zone B) <select id="academie"></select></label>
+<p id="message"></p>
+<table>
+  <thead><tr><th>Mois</th><th>Jours d'école</th><th>Absences</th><th>Jours en plus</th><th>Total</th></tr></thead>
+  <tbody id="corps"></tbody>
+  <tfoot><tr><th colspan="4">Total annuel</th><th id="total"></th></tr></tfoot>
+</table>
+
+<script>
+const $ = id => document.getElementById(id);
+const academies = ["Aix-Marseille","Amiens","Lille","Nancy-Metz","Nantes","Nice",
+  "Normandie","Orléans-Tours","Reims","Rennes","Strasbourg"];
+academies.forEach(a => $("academie").add(new Option(a)));
+$("annee").value = new Date().getFullYear();
+$("academie").value = localStorage.getItem("academie") || "Nantes";
+
+// Convertit une date de l'API en AAAA-MM-JJ, à l'heure de Paris
+const jourParis = d => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Paris" }).format(new Date(d));
+
+async function lireJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error("Erreur " + r.status);
+  return r.json();
+}
+
+let demande = 0;
+async function charger() {
+  const numero = ++demande;
+  const annee = Number($("annee").value);
+  const academie = $("academie").value;
+  localStorage.setItem("academie", academie);
+  $("corps").innerHTML = "";
+  $("total").textContent = "";
+  $("message").textContent = "Chargement…";
+
+  try {
+    const params = new URLSearchParams({
+      where: `location="${academie}" AND (annee_scolaire="${annee-1}-${annee}" OR annee_scolaire="${annee}-${annee+1}")`,
+      limit: 100
+    });
+    const zone = academie === "Strasbourg" ? "alsace-moselle" : "metropole";
+    const [vac, feries] = await Promise.all([
+      lireJSON("https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/fr-en-calendrier-scolaire/records?" + params),
+      lireJSON(`https://calendrier.api.gouv.fr/jours-feries/${zone}/${annee}.json`)
+    ]);
+    if (numero !== demande) return;
+
+    const periodes = vac.results
+      .filter(v => v.population !== "Enseignants")
+      .map(v => {
+        const debut = jourParis(v.start_date);
+        let fin = jourParis(v.end_date); // jour de la reprise
+        // Été parfois indiqué sans date de fin
+        if (v.description.includes("Été") && fin <= debut) fin = debut.slice(0, 4) + "-09-01";
+        return { debut, fin };
+      });
+    if (!periodes.some(p => p.debut.startsWith(String(annee))))
+      throw new Error("calendrier indisponible pour cette année");
+
+    afficher(annee, periodes, feries);
+    $("message").textContent = "";
+  } catch (e) {
+    if (numero === demande) $("message").textContent = "Impossible de charger : " + e.message;
+  }
+}
+
+function afficher(annee, periodes, feries) {
+  const jours = Array(12).fill(0);
+  for (let d = new Date(Date.UTC(annee, 0, 1)); d.getUTCFullYear() === annee; d.setUTCDate(d.getUTCDate() + 1)) {
+    const iso = d.toISOString().slice(0, 10);
+    const semaine = d.getUTCDay(); // 0 = dimanche, 3 = mercredi, 6 = samedi
+    if ([0, 3, 6].includes(semaine) || feries[iso]) continue;
+    if (periodes.some(p => iso >= p.debut && iso < p.fin)) continue;
+    jours[d.getUTCMonth()]++;
+  }
+
+  jours.forEach((n, m) => {
+    const nom = new Date(annee, m).toLocaleDateString("fr-FR", { month: "long" });
+    const ligne = $("corps").insertRow();
+    ligne.innerHTML = `<td>${nom}</td><td>${n}</td>
+      <td><input type="number" min="0" data-cle="abs-${annee}-${m}"></td>
+      <td><input type="number" min="0" data-cle="plus-${annee}-${m}"></td>
+      <td class="total"></td>`;
+    const champs = ligne.querySelectorAll("input");
+    const calculer = () => {
+      champs.forEach(c => localStorage.setItem(c.dataset.cle, c.value));
+      ligne.querySelector(".total").textContent = n - Number(champs[0].value) + Number(champs[1].value);
+      $("total").textContent = [...document.querySelectorAll("td.total")]
+        .reduce((s, td) => s + Number(td.textContent), 0);
+    };
+    champs.forEach(c => {
+      c.value = localStorage.getItem(c.dataset.cle) || 0;
+      c.oninput = calculer;
+    });
+    calculer();
+  });
+}
+
+$("annee").onchange = $("academie").onchange = charger;
+charger();
+</script>
+</body>
+</html>
